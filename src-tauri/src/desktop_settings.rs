@@ -55,6 +55,12 @@ pub struct DesktopSettings {
     /// Files copied in Explorer (and "send to client") are offered to streaming clients for pasting.
     pub clipboard_files_enabled: bool,
     pub clipboard_sync_enabled: bool,
+    /// Loopback range used by the panel's local Sunshine Web UI proxy.
+    /// Missing values mean the operating system chooses an available port.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy_port_start: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub proxy_port_end: Option<u16>,
     /// A change of the monitor's scale gives the window its size in DIPs back (a virtual display that follows the client's resolution changes the scale; the window kept its pixels and shrank in DIPs). Off by default.
     pub keep_window_size_on_dpi_change: bool,
 }
@@ -75,6 +81,8 @@ impl Default for DesktopSettings {
             text_context_enabled: true,
             clipboard_files_enabled: true,
             clipboard_sync_enabled: true,
+            proxy_port_start: None,
+            proxy_port_end: None,
             keep_window_size_on_dpi_change: false,
         }
     }
@@ -117,6 +125,14 @@ fn normalize(settings: &mut DesktopSettings) {
         "error" | "warn" | "info" | "debug" | "trace" => level,
         _ => "info".to_string(),
     };
+}
+
+pub fn proxy_port_range() -> Option<std::ops::RangeInclusive<u16>> {
+    let settings = load_desktop_settings_from_disk();
+    settings
+        .proxy_port_start
+        .zip(settings.proxy_port_end)
+        .map(|(start, end)| start..=end)
 }
 
 pub fn load_desktop_settings_from_disk() -> DesktopSettings {
@@ -667,6 +683,25 @@ mod tests {
             serde_json::from_str(r#"{"clipboardSyncEnabled":false}"#)
                 .expect("clipboard sync setting should deserialize");
         assert!(!disabled.clipboard_sync_enabled);
+    }
+
+    #[test]
+    fn proxy_port_range_is_automatic_until_the_shared_panel_config_overrides_it() {
+        let defaults = DesktopSettings::default();
+        assert_eq!(defaults.proxy_port_start, None);
+        assert_eq!(defaults.proxy_port_end, None);
+
+        let legacy: DesktopSettings = serde_json::from_str(r#"{"autoStart":false}"#)
+            .expect("legacy desktop settings should deserialize");
+        assert_eq!(legacy.proxy_port_start, None);
+        assert_eq!(legacy.proxy_port_end, None);
+
+        let configured: DesktopSettings = serde_json::from_str(
+            r#"{"proxyPortStart":40081,"proxyPortEnd":40090}"#,
+        )
+        .expect("configured proxy port range should deserialize");
+        assert_eq!(configured.proxy_port_start, Some(40081));
+        assert_eq!(configured.proxy_port_end, Some(40090));
     }
 
     #[test]

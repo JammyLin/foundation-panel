@@ -1,5 +1,9 @@
 import { ref } from 'vue'
 import { isTauriRuntime, tauriInvoke } from './useTauri.js'
+import {
+  assertProxyPortRange,
+  normalizeProxyPortRange,
+} from './proxyPortRange.js'
 
 export const DESKTOP_SETTINGS_KEY = 'sunshine-desktop-settings'
 export const DESKTOP_SETTINGS_UPDATED = 'desktop-settings-updated'
@@ -16,6 +20,8 @@ export const defaultDesktopSettings = {
   textContextEnabled: true,
   clipboardFilesEnabled: true,
   clipboardSyncEnabled: true,
+  proxyPortStart: null,
+  proxyPortEnd: null,
   // a change of the monitor's scale gives the window its size in DIPs back (src-tauri windows/lifecycle/display.rs); no switch on a page yet: set in the settings file
   keepWindowSizeOnDpiChange: false,
 }
@@ -27,6 +33,7 @@ function normalize(settings = {}) {
   return {
     ...defaultDesktopSettings,
     ...settings,
+    ...normalizeProxyPortRange(settings),
     logLevel: ['error', 'warn', 'info', 'debug', 'trace'].includes(settings.logLevel)
       ? settings.logLevel
       : defaultDesktopSettings.logLevel,
@@ -69,6 +76,7 @@ export async function loadDesktopSettings() {
 
 export async function saveDesktopSettings(nextSettings) {
   const normalized = normalize(nextSettings)
+  assertProxyPortRange(normalized.proxyPortStart, normalized.proxyPortEnd)
   if (!(await isTauriRuntime())) {
     desktopSettings.value = normalized
     desktopSettingsStatus.value = 'local'

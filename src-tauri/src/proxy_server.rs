@@ -46,7 +46,7 @@ static SUNSHINE_AVAILABLE: AtomicBool = AtomicBool::new(true);
 static LAST_CHECK_TIME: AtomicU64 = AtomicU64::new(0);
 
 /// 代理服务器实际使用的端口
-static PROXY_PORT: AtomicU16 = AtomicU16::new(48081);
+static PROXY_PORT: AtomicU16 = AtomicU16::new(0);
 
 /// The page must not navigate to the local proxy until the listener is bound.
 /// On a cold GUI start the main window and the async proxy task otherwise race.
@@ -131,10 +131,6 @@ const UNBOUNDED_STREAM_RULES: &[UnboundedStreamRule] = &[UnboundedStreamRule {
     bounded_when_header_present: Some("x-log-offset"),
 }];
 
-/// 代理服务器端口范围
-const PROXY_PORT_START: u16 = 48081;
-const PROXY_PORT_END: u16 = 48090;
-
 /// 获取代理服务器实际使用的端口
 pub fn get_proxy_port() -> u16 {
     PROXY_PORT.load(Ordering::Relaxed)
@@ -147,8 +143,8 @@ pub fn get_proxy_url() -> String {
 
 /// Tauri command: 获取代理服务器 URL
 #[tauri::command]
-pub fn get_proxy_url_command() -> String {
-    get_proxy_url()
+pub async fn get_proxy_url_command(app: AppHandle) -> Result<String, String> {
+    wait_for_proxy_ready(app).await
 }
 
 /// Return a per-process challenge used by the WebView to verify loopback routing.
@@ -586,36 +582,59 @@ pub async fn start_proxy_server<R: Runtime>(
         .layer(local_proxy_cors_layer())
         .layer(axum::middleware::from_fn(browser_request_source_middleware));
 
-    // 尝试在端口范围内找到可用端口
-    let mut listener = None;
-    let mut bound_port = PROXY_PORT_START;
+    let (listener, bound_port) = match crate::desktop_settings::proxy_port_range() {
+        Some(proxy_port_range) => {
+            let proxy_port_start = *proxy_port_range.start();
+            let proxy_port_end = *proxy_port_range.end();
+            let mut listener = None;
+            let mut bound_port = proxy_port_start;
 
-    for port in PROXY_PORT_START..=PROXY_PORT_END {
-        let addr = SocketAddr::from(([127, 0, 0, 1], port));
-        match tokio::net::TcpListener::bind(addr).await {
-            Ok(l) => {
-                info!("✅ 代理服务器成功绑定到 http://{}", addr);
-                bound_port = port;
-                listener = Some(l);
-                break;
-            }
-            Err(e) => {
-                if port == PROXY_PORT_START {
-                    warn!("⚠️  端口 {} 被占用，尝试其他端口...", port);
+            for port in proxy_port_range {
+                let addr = SocketAddr::from(([127, 0, 0, 1], port));
+                match tokio::net::TcpListener::bind(addr).await {
+                    Ok(bound) => {
+                        info!("✅ 代理服务器成功绑定到 http://{}", addr);
+                        bound_port = port;
+                        listener = Some(bound);
+                        break;
+                    }
+                    Err(error) => {
+                        if port == proxy_port_start {
+                            warn!("⚠️  端口 {} 被占用，尝试其他端口...", port);
+                        }
+                        debug!("   端口 {} 不可用: {}", port, error);
+                    }
                 }
-                debug!("   端口 {} 不可用: {}", port, e);
             }
-        }
-    }
 
-    let listener = match listener {
-        Some(l) => l,
+            let listener = match listener {
+                Some(listener) => listener,
+                None => {
+                    error!(
+                        "❌ 代理服务器绑定端口失败: 端口 {}-{} 均被占用",
+                        proxy_port_start, proxy_port_end
+                    );
+                    return Err(format!(
+                        "无法绑定端口 {}-{}",
+                        proxy_port_start, proxy_port_end
+                    )
+                    .into());
+                }
+            };
+            (listener, bound_port)
+        }
         None => {
-            error!(
-                "❌ 代理服务器绑定端口失败: 端口 {}-{} 均被占用",
-                PROXY_PORT_START, PROXY_PORT_END
+            let listener = tokio::net::TcpListener::bind(SocketAddr::from((
+                [127, 0, 0, 1],
+                0,
+            )))
+            .await?;
+            let bound_port = listener.local_addr()?.port();
+            info!(
+                "✅ 系统自动选择代理端口: http://127.0.0.1:{}",
+                bound_port
             );
-            return Err(format!("无法绑定端口 {}-{}", PROXY_PORT_START, PROXY_PORT_END).into());
+            (listener, bound_port)
         }
     };
 

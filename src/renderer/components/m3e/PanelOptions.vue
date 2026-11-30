@@ -1,8 +1,9 @@
 <script setup>
 import { computed, onMounted, ref, unref, watch } from 'vue'
-import { useNotify, MButton, MChoiceItem, MDialog, MExpertItem, MFooter, MGroup, MIcon, MIconButton, MItem, MPathItem, MSection, MSeg, MSheet, MSnackbar, MSwitchItem, MSwitch, useAppearance } from 'foundation-ui/vue'
+import { useNotify, MButton, MChoiceItem, MDialog, MExpertItem, MField, MFooter, MGroup, MIcon, MIconButton, MItem, MPathItem, MSection, MSeg, MSheet, MSnackbar, MSwitchItem, MSwitch, useAppearance } from 'foundation-ui/vue'
 import { useI18n } from '../../desktop/i18n/index.js'
 import { defaultDesktopSettings, desktopSettings, failureReason, loadDesktopSettings, saveDesktopSettings } from '../../desktop/composables/useDesktopSettings.js'
+import { DEFAULT_PROXY_PORT_END, DEFAULT_PROXY_PORT_START, MAX_PROXY_PORT, MAX_PROXY_PORT_COUNT, MIN_PROXY_PORT, isAutomaticProxyPortRange, proxyPortRangeError } from '../../desktop/composables/proxyPortRange.js'
 import { bigScreenSettings, defaultBigScreenSettings, setBigScreenSetting } from '../../desktop/composables/useBigScreenSettings.js'
 import { useLaunchHelpers } from '../../desktop/composables/useLaunchHelpers.js'
 import { useDesktopPet } from '../../composables/useDesktopPet.js'
@@ -204,7 +205,97 @@ const expertCode = (raw) => {
   return EXPERT[tag] ? tag : (EXPERT[primary] ? primary : 'en')
 }
 const X = computed(() => EXPERT[expertCode(props.locale)] || EXPERT.en)
+const PROXY_PORT_TEXT = {
+  zh: {
+    title: '本地代理端口范围',
+    desc: '设置面板内嵌 Sunshine Web UI 使用的本机回环端口。',
+    effect: '默认由系统自动选择可用端口；也可保存自定义范围。重新启动面板后生效。',
+    automatic: '由系统自动选择',
+    start: '起始端口',
+    end: '结束端口',
+    save: '保存范围',
+    restart: '已保存。重新启动面板后生效。',
+    invalid: `端口必须是 ${MIN_PROXY_PORT}–${MAX_PROXY_PORT} 的整数。`,
+    order: '起始端口不能大于结束端口。',
+    size: `范围最多包含 ${MAX_PROXY_PORT_COUNT} 个端口。`,
+  },
+  zh_TW: {
+    title: '本機代理連接埠範圍',
+    desc: '設定面板內嵌 Sunshine Web UI 使用的本機回環連接埠。',
+    effect: '預設由系統自動選擇可用連接埠；也可儲存自訂範圍。重新啟動面板後生效。',
+    automatic: '由系統自動選擇',
+    start: '起始連接埠',
+    end: '結束連接埠',
+    save: '儲存範圍',
+    restart: '已儲存。重新啟動面板後生效。',
+    invalid: `連接埠必須是 ${MIN_PROXY_PORT}–${MAX_PROXY_PORT} 的整數。`,
+    order: '起始連接埠不能大於結束連接埠。',
+    size: `範圍最多包含 ${MAX_PROXY_PORT_COUNT} 個連接埠。`,
+  },
+  en: {
+    title: 'Local proxy port range',
+    desc: 'Sets the loopback port used by the panel\'s embedded Sunshine Web UI.',
+    effect: 'The operating system chooses an available port by default; a custom range can be saved instead. Applied after restarting the panel.',
+    automatic: 'Choose automatically',
+    start: 'Start port',
+    end: 'End port',
+    save: 'Save range',
+    restart: 'Saved. Restart the panel to apply the new range.',
+    invalid: `Ports must be whole numbers from ${MIN_PROXY_PORT} to ${MAX_PROXY_PORT}.`,
+    order: 'The start port must not be greater than the end port.',
+    size: `The range may contain at most ${MAX_PROXY_PORT_COUNT} ports.`,
+  },
+}
+const PX = computed(() => PROXY_PORT_TEXT[expertCode(props.locale)] || PROXY_PORT_TEXT.en)
 const logOptions = computed(() => ['error', 'warn', 'info', 'debug'].map((value) => ({ value, label: value.toUpperCase() })))
+const proxyPortAutomatic = ref(true)
+const proxyPortStart = ref(DEFAULT_PROXY_PORT_START)
+const proxyPortEnd = ref(DEFAULT_PROXY_PORT_END)
+watch(() => [settings.value.proxyPortStart, settings.value.proxyPortEnd], ([start, end]) => {
+  proxyPortAutomatic.value = isAutomaticProxyPortRange(start, end)
+  if (!proxyPortAutomatic.value) {
+    proxyPortStart.value = Number(start)
+    proxyPortEnd.value = Number(end)
+  }
+}, { immediate: true })
+const proxyPortErrorCode = computed(() => proxyPortRangeError(proxyPortStart.value, proxyPortEnd.value))
+const proxyPortError = computed(() => ({
+  port: PX.value.invalid,
+  order: PX.value.order,
+  size: PX.value.size,
+}[proxyPortErrorCode.value] || ''))
+const proxyPortChanged = computed(() => isAutomaticProxyPortRange(settings.value.proxyPortStart, settings.value.proxyPortEnd) || Number(proxyPortStart.value) !== settings.value.proxyPortStart || Number(proxyPortEnd.value) !== settings.value.proxyPortEnd)
+const proxyPortCustom = computed(() => !isAutomaticProxyPortRange(settings.value.proxyPortStart, settings.value.proxyPortEnd))
+const proxyPortValue = computed(() => proxyPortCustom.value ? `${settings.value.proxyPortStart}–${settings.value.proxyPortEnd}` : PX.value.automatic)
+function restoreProxyPortDraft() {
+  proxyPortAutomatic.value = isAutomaticProxyPortRange(settings.value.proxyPortStart, settings.value.proxyPortEnd)
+  if (!proxyPortAutomatic.value) {
+    proxyPortStart.value = settings.value.proxyPortStart
+    proxyPortEnd.value = settings.value.proxyPortEnd
+  }
+}
+async function saveProxyPortRange(start = proxyPortStart.value, end = proxyPortEnd.value) {
+  if (proxyPortRangeError(start, end)) return
+  try {
+    await saveDesktopSettings({ ...settings.value, proxyPortStart: Number(start), proxyPortEnd: Number(end) })
+    notice.value = PX.value.restart
+  } catch (e) {
+    restoreProxyPortDraft()
+    notice.value = `${st.value.saveError || st.value.updateError || ''} ${failureReason(e)}`.trim()
+  }
+}
+async function setProxyPortAutomatic(automatic) {
+  proxyPortAutomatic.value = Boolean(automatic)
+  if (!proxyPortAutomatic.value) return
+  try {
+    await saveDesktopSettings({ ...settings.value, proxyPortStart: null, proxyPortEnd: null })
+    notice.value = PX.value.restart
+  } catch (e) {
+    restoreProxyPortDraft()
+    notice.value = `${st.value.saveError || st.value.updateError || ''} ${failureReason(e)}`.trim()
+  }
+}
+const resetProxyPortRange = () => setProxyPortAutomatic(true)
 const reset = (key) => set(key, defaultDesktopSettings[key])
 const resetAll = async () => {
   try { await saveDesktopSettings({ ...defaultDesktopSettings }) } catch { /* the notice below */ }
@@ -351,6 +442,16 @@ const resetAll = async () => {
       <MExpertItem :title="st.clipboardFilesEnabled" :value="settings.clipboardFilesEnabled ? X.on : X.off" :changed="Boolean(settings.clipboardFilesEnabled) !== defaultDesktopSettings.clipboardFilesEnabled" :desc="st.clipboardFilesEnabledDesc" :effect="X.clipboardFiles || EXPERT.en.clipboardFiles" :def-text="defaultDesktopSettings.clipboardFilesEnabled ? X.on : X.off" :texts="X" data-panel-option="clipboardFilesEnabled" @reset="reset('clipboardFilesEnabled')">
         <MSwitch :model-value="Boolean(settings.clipboardFilesEnabled)" :label="st.clipboardFilesEnabled" @update:model-value="set('clipboardFilesEnabled', $event)" />
       </MExpertItem>
+      <MExpertItem stack :title="PX.title" :value="proxyPortValue" :changed="proxyPortCustom" :desc="PX.desc" :effect="PX.effect" :def-text="PX.automatic" :texts="X" data-panel-option="proxyPortRange" @reset="resetProxyPortRange">
+        <MSwitch :model-value="proxyPortAutomatic" :label="PX.automatic" @update:model-value="setProxyPortAutomatic" />
+        <div v-if="!proxyPortAutomatic" class="m-panel-opt__port-range">
+          <MField v-model.number="proxyPortStart" type="number" :min="MIN_PROXY_PORT" :max="MAX_PROXY_PORT" :label="PX.start" />
+          <span class="m-panel-opt__port-separator" aria-hidden="true">–</span>
+          <MField v-model.number="proxyPortEnd" type="number" :min="MIN_PROXY_PORT" :max="MAX_PROXY_PORT" :label="PX.end" />
+          <MButton :disabled="Boolean(proxyPortError) || !proxyPortChanged" @click="saveProxyPortRange()">{{ PX.save }}</MButton>
+        </div>
+        <p v-if="!proxyPortAutomatic && proxyPortError" class="m-panel-opt__error" role="alert">{{ proxyPortError }}</p>
+      </MExpertItem>
       <MExpertItem stack :title="st.logLevel" :value="st.logLevels[settings.logLevel]" :changed="settings.logLevel !== defaultDesktopSettings.logLevel" :desc="st.logLevelDesc" :effect="X.logLevel" :def-text="st.logLevels[defaultDesktopSettings.logLevel]" :texts="X" data-panel-option="logLevel" @reset="reset('logLevel')">
         <MSeg :model-value="settings.logLevel" block :label="st.logLevel" :options="logOptions" @update:model-value="set('logLevel', $event)" />
       </MExpertItem>
@@ -367,4 +468,10 @@ const resetAll = async () => {
 <style>
 .m-panel-opt__lead { margin: 0 0 12px; font: var(--m-body-medium); color: var(--md-sys-color-on-surface-variant); }
 .m-panel-opt__error { margin: 8px 16px 0; font: var(--m-body-small); color: var(--md-sys-color-error); }
+.m-panel-opt__port-range { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr) auto; gap: 10px; align-items: center; width: 100%; }
+.m-panel-opt__port-separator { color: var(--md-sys-color-on-surface-variant); }
+@media (max-width: 640px) {
+  .m-panel-opt__port-range { grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr); }
+  .m-panel-opt__port-range .m-button { grid-column: 1 / -1; }
+}
 </style>
